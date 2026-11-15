@@ -8,7 +8,10 @@ until the final benchmark (N3) and is never requested from the cache here.
   split_rollouts re-draws tasks per seed).
 - task_min_step: read from episodes.csv (computed over all 50 episodes of a task), never recomputed with
   SAFE's set_task_min_step, which would depend on which episodes are loaded.
-- Features: raw (no normalisation), full horizon, one layer (default L32 = SAFE's feature).
+- Features: full horizon, one layer (default L32 = SAFE's feature). Raw by default; with
+  dataset.normalize=True they are z-scored with the cache's TRAIN-only stats (norm_stats/<pool>.npz) via
+  SharedCache.records(normalize=True). SAFE's own dataset.normalize_hidden_states (stats over every loaded
+  rollout, i.e. including seen_val) must stay off; combining the two raises.
 """
 from __future__ import annotations
 
@@ -51,9 +54,13 @@ def load_rollouts(cfg: Config) -> list[Rollout]:
     cache = _shared_cache(cfg.dataset.cache_root)
     eps = cache.episodes.set_index("trajectory_id")
     pool = pool_name(cfg.dataset.token_idx_rel)
+    normalize = bool(cfg.dataset.get("normalize", False))    # absent in configs saved before this flag -> raw
+    if normalize and cfg.dataset.get("normalize_hidden_states", False):
+        raise ValueError("dataset.normalize (train-only stats) and dataset.normalize_hidden_states "
+                         "(SAFE's, all loaded rollouts) would normalize twice; use dataset.normalize only")
     rollouts = []
     for split in LOADED_SPLITS:
-        for rec in cache.records(split, [int(cfg.dataset.layer)], pool=pool):   # full horizon, raw features
+        for rec in cache.records(split, [int(cfg.dataset.layer)], pool=pool, normalize=normalize):  # full horizon
             tid = rec["trajectory_ids"][0]
             ep = eps.loc[tid]
             if int(ep.task_id) in UNSEEN_TASKS or ep.split != split:
@@ -71,7 +78,8 @@ def load_rollouts(cfg: Config) -> list[Rollout]:
             r.trajectory_id = tid
             r.cache_split = SPLIT_KEY[split]
             rollouts.append(r)
-    print(f"openvla_cache: loaded {len(rollouts)} rollouts (L{int(cfg.dataset.layer):02d}, pool={pool}) "
+    print(f"openvla_cache: loaded {len(rollouts)} rollouts (L{int(cfg.dataset.layer):02d}, pool={pool}, "
+          f"features={'train-normalized' if normalize else 'raw'}) "
           f"from {cfg.dataset.cache_root}")
     return rollouts
 

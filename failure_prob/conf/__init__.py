@@ -67,6 +67,9 @@ class OpenvlaCacheDatasetConfig(OpenvlaDatasetConfig):
     data_path: Any = ""
     load_to_cuda: bool = False
     token_idx_rel: float | str = "mean"  # mean / 0.0 (first) / 1.0 (last) -> cache pool
+    # z-score with the cache's TRAIN-only stats (norm_stats/<pool>.npz); False = raw features (C1-C3 as run).
+    # Not SAFE's normalize_hidden_states, which uses stats over all loaded rollouts and must stay False.
+    normalize: bool = False
     # (train, val_seen) episode counts of the real LIBERO-10 cache; set to null for a test cache
     expected_split_sizes: Optional[list[int]] = field(default_factory=lambda: [210, 140])
 

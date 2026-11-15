@@ -163,3 +163,82 @@ def test_safe_train_cpu_smoke(cache_root, tmp_path, model, extra):
     assert (df.score_max_by_tms >= df.score_at_tms).all()
     npz = np.load(tmp_path / "scores" / f"scores_{model}_s0.npz")
     assert sorted(npz.files) == sorted(df.trajectory_id)
+
+
+# ---------------- dataset.normalize (train-only z-score, C1 normalized) ----------------
+
+def _raw_rows(root, pool, split, layer, ep):
+    arr = np.load(root / "features" / pool / split / f"L{layer:02d}.npy")
+    return arr[ep.row_start:ep.row_end].astype(np.float32)
+
+
+def test_normalize_default_false_and_raw_unchanged(cache_root, no_unseen):
+    from failure_prob.conf import OpenvlaCacheDatasetConfig
+    assert OpenvlaCacheDatasetConfig().normalize is False
+    yaml = OmegaConf.load(REPO / "failure_prob" / "conf" / "dataset" / "openvla_cache.yaml")
+    assert yaml.normalize is False
+
+    implicit = openvla_cache.load_rollouts(_cfg(cache_root))   # config saved before the flag existed
+    cfg = _cfg(cache_root)
+    cfg.dataset.normalize = False
+    explicit = openvla_cache.load_rollouts(cfg)
+    eps = pd.read_csv(cache_root / "episodes.csv").set_index("trajectory_id")
+    assert [r.trajectory_id for r in implicit] == [r.trajectory_id for r in explicit]
+    for a, b in zip(implicit, explicit):
+        split = "train" if a.cache_split == "train" else "seen_val"
+        raw = _raw_rows(cache_root, "mean", split, 32, eps.loc[a.trajectory_id])
+        np.testing.assert_array_equal(a.hidden_states.numpy(), raw)
+        np.testing.assert_array_equal(b.hidden_states.numpy(), raw)
+
+
+@pytest.mark.parametrize("rel,pool", [("mean", "mean"), (1.0, "last")])
+def test_normalize_uses_train_only_stats(cache_root, rel, pool, no_unseen):
+    layer = 32
+    cfg = _cfg(cache_root, pool=rel, layer=layer)
+    cfg.dataset.normalize = True
+    rollouts = openvla_cache.load_rollouts(cfg)
+    z = np.load(cache_root / "norm_stats" / f"{pool}.npz")
+    li = list(z["layers"]).index(layer)
+    mean, std = z["mean"][li], np.maximum(z["std"][li], 1e-6)
+    eps = pd.read_csv(cache_root / "episodes.csv").set_index("trajectory_id")
+    for r in rollouts:
+        split = "train" if r.cache_split == "train" else "seen_val"
+        raw = _raw_rows(cache_root, pool, split, layer, eps.loc[r.trajectory_id])
+        np.testing.assert_allclose(r.hidden_states.numpy(), (raw - mean) / std, rtol=1e-5, atol=1e-5)
+
+    # The stats are the train split's own: pooled train rows are z-scored exactly, seen_val rows are not
+    train = np.concatenate([r.hidden_states.numpy() for r in rollouts if r.cache_split == "train"]).astype(np.float64)
+    val = np.concatenate([r.hidden_states.numpy() for r in rollouts if r.cache_split == "val_seen"]).astype(np.float64)
+    np.testing.assert_allclose(train.mean(0), 0.0, atol=1e-3)
+    keep = z["std"][li] > 1e-6
+    np.testing.assert_allclose(train.std(0)[keep], 1.0, atol=1e-3)
+    assert np.abs(val.mean(0)).max() > 1e-2
+
+
+def test_normalize_twice_raises(cache_root):
+    cfg = _cfg(cache_root)
+    cfg.dataset.normalize = True
+    cfg.dataset.normalize_hidden_states = True
+    with pytest.raises(ValueError, match="normalize twice"):
+        openvla_cache.load_rollouts(cfg)
+
+
+def test_safe_train_normalized_cpu_smoke(cache_root, tmp_path, no_unseen):
+    """SAFE's train.py with dataset.normalize=True: config flag reaches the loader, is saved in config.yaml
+    (so dump_safe_scores.py reloads normalized features), and nothing unseen is logged."""
+    keys_file = tmp_path / "keys.json"
+    cmd = [sys.executable, "-c", _RUNNER, str(keys_file),
+           "dataset=openvla_cache", f"dataset.cache_root={cache_root}", "dataset.expected_split_sizes=null",
+           "dataset.normalize=True", "model=indep", "model.batch_size=8", "model.n_epochs=2", "train.seed=0",
+           "train.eval_save_ckpt=True", f"train.wandb_dir={tmp_path}", f"train.logs_save_root={tmp_path / 'logs'}",
+           f"hydra.run.dir={tmp_path / 'hydra'}"]
+    env = {**__import__("os").environ, "WANDB_MODE": "disabled", "MPLBACKEND": "Agg",
+           "CUDA_VISIBLE_DEVICES": "", "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=900)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "features=train-normalized" in r.stdout
+    keys = json.loads(keys_file.read_text())
+    assert "falert_early_roc_auc/model_val_seen" in keys and not [k for k in keys if "unseen" in k]
+    (cfg_file,) = (tmp_path / "logs").glob("**/config.yaml")
+    saved = OmegaConf.load(cfg_file)
+    assert saved.dataset.normalize is True and saved.dataset.normalize_hidden_states is False

@@ -1,2 +1,5 @@
 defaults:
   - base_openvla_cache
+
+# true = z-score with the cache's train-only stats (C1 normalized); false = raw (C1-C3 as run)
+normalize: false
