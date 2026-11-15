@@ -34,7 +34,7 @@ HPARAMS = {
     "lstm": ["model.lr", "model.lambda_reg", "model.batch_size", "model.n_epochs"],
     "embed": ["model.distance", "model.topk", "model.cumsum", "model.use_success_only"],
 }
-INPUT_KEYS = ["dataset.name", "dataset.layer", "dataset.token_idx_rel"]
+INPUT_KEYS = ["dataset.name", "dataset.layer", "dataset.token_idx_rel", "dataset.normalize"]
 
 
 def _flatten(d: dict, prefix: str = "") -> dict:
@@ -113,6 +113,9 @@ def select(runs: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     model = models[0]
     keys = INPUT_KEYS + HPARAMS[model]
     runs = runs.copy()
+    if "dataset.normalize" not in runs:          # runs saved before the flag existed are raw
+        runs["dataset.normalize"] = False
+    runs["dataset.normalize"] = runs["dataset.normalize"].fillna(False).astype(bool)
     runs["seed"] = runs["train.seed"].astype(int)
     for k in keys:
         runs[k] = runs[k].astype(str)

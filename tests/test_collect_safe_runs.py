@@ -11,11 +11,14 @@ sys.path.insert(0, str(REPO / "scripts"))
 import collect_safe_runs as C  # noqa: E402
 
 
-def fake_run(root: Path, idx: int, lr: float, lam: float, seed: int, auc: float, extra_summary=None):
+def fake_run(root: Path, idx: int, lr: float, lam: float, seed: int, auc: float, extra_summary=None, normalize=None):
     files = root / "wandb" / f"offline-run-20261114_0000{idx:02d}-x{idx}" / "files"
     files.mkdir(parents=True)
+    dataset = {"name": "openvla_cache", "layer": 32, "token_idx_rel": "mean"}
+    if normalize is not None:          # None = config saved before dataset.normalize existed
+        dataset["normalize"] = normalize
     cfg = {
-        "dataset": {"value": {"name": "openvla_cache", "layer": 32, "token_idx_rel": "mean"}},
+        "dataset": {"value": dataset},
         "model": {"value": {"name": "indep", "lr": lr, "lambda_reg": lam, "batch_size": 64, "n_epochs": 1000}},
         "train": {"value": {"seed": seed}},
         "_wandb": {"value": {}},
@@ -76,3 +79,16 @@ def test_reads_real_offline_wandb_runs(tmp_path, monkeypatch):
     C.main([str(tmp_path), "--out", str(out)])
     win = json.loads((tmp_path / "sel_winner.json").read_text())
     assert win["model"] == "lstm" and win[C.SELECT]["mean"] == pytest.approx(0.61)
+
+
+def test_raw_and_normalized_runs_are_separate_configs(tmp_path):
+    """dataset.normalize is part of the config key; runs saved before the flag count as raw."""
+    for i, seed in enumerate((0, 1, 2)):
+        fake_run(tmp_path, i, 3e-4, 1.0, seed, 0.70)                      # legacy raw (no key)
+        fake_run(tmp_path, 10 + i, 3e-4, 1.0, seed, 0.80, normalize=True)
+    out = tmp_path / "sel.csv"
+    C.main([str(tmp_path / "wandb"), "--out", str(out)])
+    win = json.loads((tmp_path / "sel_winner.json").read_text())
+    assert win["config"]["dataset.normalize"] == "True" and win[C.SELECT]["mean"] == pytest.approx(0.80)
+    table = __import__("pandas").read_csv(out)
+    assert sorted(table["dataset.normalize"].astype(str)) == ["False", "True"]

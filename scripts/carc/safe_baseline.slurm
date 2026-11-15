@@ -14,6 +14,9 @@
 #   sbatch --export=ALL,MODEL=embed --job-name=c3-knn  --array=0-5 --cpus-per-task=16 --mem=64G --time=<measured> \
 #          scripts/carc/safe_baseline.slurm
 # Resubmit failed indices only: sbatch --array=7,19 --export=ALL,MODEL=indep ...
+# NORMALIZE=True: z-score features with the cache's train-only stats (dataset.normalize; C1 normalized).
+#   Runs get a _norm suffix and group; use a separate OUT. Default False = raw, exactly as C1-C3 were run.
+# TMP_ROOT: scratch temp dir (default /scratch1/$USER/tmp).
 # Winners re-run with checkpoints (separate OUT, so the selection folder never gets duplicate runs):
 #   sbatch --array=a,b,c --export=ALL,MODEL=indep,OUT=/scratch1/$USER/safe_baselines/winners/indep,EXTRA_ARGS=train.eval_save_ckpt=True ...
 #
@@ -32,7 +35,7 @@ module purge
 module load python/3.10.16
 
 export PYTHONDONTWRITEBYTECODE=1 WANDB_MODE=offline MPLBACKEND=Agg OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-export TMPDIR=/scratch1/$USER/tmp; mkdir -p "$TMPDIR"
+export TMPDIR=${TMP_ROOT:-/scratch1/$USER/tmp}; mkdir -p "$TMPDIR"
 
 MODEL=${MODEL:?set MODEL=indep, lstm or embed}
 CACHE_ROOT=${CACHE_ROOT:-/scratch1/akashrav/safe_cache/v1}
@@ -40,6 +43,12 @@ REPO=${REPO:-$SLURM_SUBMIT_DIR}
 ENV_DIR=${ENV_DIR:-/scratch1/$USER/safe_env}
 OUT=${OUT:-/scratch1/$USER/safe_baselines/$MODEL}
 EXTRA_ARGS=${EXTRA_ARGS:-}      # e.g. "train.eval_save_ckpt=True" for the winners re-run
+NORMALIZE=${NORMALIZE:-False}   # True = train-only z-score (dataset.normalize)
+case "$NORMALIZE" in
+  False) NORM_ARGS=(); NORM_TAG="" ;;
+  True)  NORM_ARGS=(dataset.normalize=True); NORM_TAG="_norm" ;;
+  *) echo "NORMALIZE must be True or False, got '$NORMALIZE'" >&2; exit 2 ;;
+esac
 i=$SLURM_ARRAY_TASK_ID
 
 case "$MODEL" in
@@ -65,11 +74,11 @@ esac
 mkdir -p "$OUT/wandb" "$OUT/logs"   # wandb falls back to a temp dir if wandb_dir does not exist
 source "$ENV_DIR/bin/activate"
 cd "$REPO"
-echo "host=$(hostname) commit=$(git rev-parse --short HEAD) model=$MODEL $TAG seed=$SEED out=$OUT"
+echo "host=$(hostname) commit=$(git rev-parse --short HEAD) model=$MODEL $TAG seed=$SEED normalize=$NORMALIZE out=$OUT"
 
 python -m failure_prob.train \
   dataset=openvla_cache dataset.cache_root="$CACHE_ROOT" dataset.layer=32 dataset.token_idx_rel=mean \
-  model="$MODEL" "${MODEL_ARGS[@]}" \
-  train.seed="$SEED" train.wandb_group_name="c_safe_$MODEL" train.exp_suffix="${MODEL}_${TAG}" \
+  ${NORM_ARGS[@]+"${NORM_ARGS[@]}"} model="$MODEL" "${MODEL_ARGS[@]}" \
+  train.seed="$SEED" train.wandb_group_name="c_safe_${MODEL}${NORM_TAG}" train.exp_suffix="${MODEL}${NORM_TAG}_${TAG}" \
   train.wandb_dir="$OUT/wandb" train.logs_save_root="$OUT/logs" \
   hydra.run.dir="$OUT/hydra/$TAG" $EXTRA_ARGS
