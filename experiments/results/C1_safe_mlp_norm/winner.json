@@ -1,0 +1,32 @@
+{
+  "model": "indep",
+  "selection_metric": "falert_early_roc_auc/model_val_seen",
+  "config": {
+    "dataset.name": "openvla_cache",
+    "dataset.layer": "32",
+    "dataset.token_idx_rel": "mean",
+    "dataset.normalize": "True",
+    "model.lr": "0.0001",
+    "model.lambda_reg": "0.01",
+    "model.batch_size": "64",
+    "model.n_epochs": "1000"
+  },
+  "falert_early_roc_auc/model_val_seen": {
+    "mean": 0.7260665441926925,
+    "std": 0.0033207959017248437
+  },
+  "falert_early_prc_auc/model_val_seen": {
+    "mean": 0.7264103327913878,
+    "std": 0.004048602950725866
+  },
+  "roc_auc/model_val_seen_tq1.0": {
+    "mean": 0.7260665441926925,
+    "std": 0.0033207959017248437
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "note": "single fixed split (SAFE seed-0 unseen tasks); seen_val; selection-optimistic"
+}

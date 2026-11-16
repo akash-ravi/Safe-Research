@@ -1,0 +1,38 @@
+experiment:
+  id: C1-norm
+  experiments_row: 1
+  name: reproduce_safe_final_layer_mlp_train_normalized
+  owner: Akash (reuses Adarsh's C1 pipeline unchanged except dataset.normalize)
+  model: SAFE IndepModel (failure_prob/model/indep.py), unchanged
+  status: TRAINED   # trained + selected on seen_val; unseen_test is evaluated only in N3
+  seen_val_metrics: {falert_early_roc_auc: "0.7261 +- 0.0033", falert_early_prc_auc: "0.7264 +- 0.0040", roc_auc_taskmean_b4: "0.6180 +- 0.0061", tpr_at_5_fpr: "0.1502 +- 0.0176", tpr_at_10_fpr: "0.3803 +- 0.0000"}
+  raw_c1_for_comparison: {falert_early_roc_auc: "0.7552 +- 0.0030", roc_auc_taskmean_b4: "0.6339 +- 0.0097"}   # experiments/results/C1_safe_mlp, unchanged
+  data:
+    cache: shared cache v1 (collection/load_cache.py), dataset=openvla_cache
+    layer: 32          # block 32 after final RMSNorm = SAFE's feature
+    pool: mean
+    normalization: dataset.normalize=True -> z-score per feature with the cache's TRAIN-only norm_stats/mean.npz (SharedCache.records(normalize=True)); SAFE's normalize_hidden_states stays False
+    splits: train (210 episodes) for training, seen_val (140) for selection; unseen_test never loaded
+  grid: lr {1e-4, 3e-4, 1e-3} x lambda_reg {1e-3, 1e-2, 1e-1, 1} x seed {0, 1, 2}; batch 64; 1000 epochs (same as raw C1)
+  selection: argmax over configs of mean falert_early_roc_auc/model_val_seen (seeds 0/1/2), final epoch (scripts/collect_safe_runs.py)
+  selected_config: {lr: 1.0e-4, lambda_reg: 1.0e-2, batch_size: 64, n_epochs: 1000}
+  selection_bias: best of 12 configs on seen_val, which is also the reported set -> optimistic; the top 4 configs are within 0.002 ROC-AUC, so the pick is noise-level
+  reproducibility: >
+    winner re-run with train.eval_save_ckpt=True logged the same per-seed ROC-AUC / PR-AUC / tq1.0 as the selection runs (exact);
+    dump_safe_scores.py recomputes the same ROC-AUC from the checkpoints. Environment check: the raw winner (lr 3e-4, lambda_reg 1, seed 0,
+    NORMALIZE=False) re-run in the new env reproduced Adarsh's 0.7589304 exactly.
+  b4_metrics: failure_prob/engine/episode_metrics.py (main) on score_max_by_tms = max(s[:task_min_step]); pooled ROC-AUC equals SAFE falert_early
+  training_command: sbatch --array=0-35%6 --export=ALL,MODEL=indep,NORMALIZE=True,OUT=<OUT> scripts/carc/safe_baseline.slurm
+  winner_command: sbatch --array=3,4,5 --export=ALL,MODEL=indep,NORMALIZE=True,OUT=<OUT>/winners,EXTRA_ARGS=train.eval_save_ckpt=True scripts/carc/safe_baseline.slurm
+  selection_command: python scripts/collect_safe_runs.py <OUT>/wandb --out <OUT>/selection.csv
+  code_commit: 0bc8d37
+  resources: 36 tasks on main, 8 CPU / 32 GB each, 16-30 min per run
+  results:
+    - experiments/results/C1_safe_mlp_norm/runs.csv
+    - experiments/results/C1_safe_mlp_norm/selection.csv
+    - experiments/results/C1_safe_mlp_norm/winner.json
+    - experiments/results/C1_safe_mlp_norm/winner_episode_metrics.csv
+    - experiments/results/C1_safe_mlp_norm/scores_seen_val_s{0,1,2}.csv
+    - experiments/results/C1_safe_mlp_norm/b4_raw_vs_norm.csv
+    - experiments/results/C1_safe_mlp_norm/b4_per_task_raw_vs_norm.csv
+  note: single fixed split (SAFE seed-0 unseen tasks); seen_val; selection-optimistic. Not comparable to SAFE's published 3-split numbers.
