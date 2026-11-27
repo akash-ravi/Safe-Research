@@ -4,7 +4,7 @@
     # the R1 run folder on CARC (rows/L{LL|avg}_seed{S}.scores.npz, written by every depth-sweep row)
     python scripts/analyses/early_detection.py --scores <R1 sweep folder> --out <dir> \
         --reference experiments/results/depth_sweep/mean-trainnorm-train_full-framework_mlp_b6-b4
-    # W1's LOTO out-of-fold scores (format: failure_prob/analysis/early.py::load_loto_oof_scores)
+    # W1 LOTO out-of-fold scores: <loto_out> holds L00/ ... L33/, avg/, F3/ (failure_prob/analysis/loto_io.py)
     python scripts/analyses/early_detection.py --scores <loto folder> --kind loto --split loto_oof --out <dir>
 
 Episode score at fraction f = max step score over steps [0, max(1, ceil(f * H))), H = min(length, task_min_step).
@@ -21,7 +21,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from failure_prob.analysis import early as E  # noqa: E402
-from failure_prob.engine.depth_sweep import parse_layer, parse_layers  # noqa: E402
+from failure_prob.analysis.common import layer_code  # noqa: E402
+from failure_prob.engine.depth_sweep import parse_layers  # noqa: E402
 
 
 def main(argv=None):
@@ -69,7 +70,7 @@ def main(argv=None):
             print(f"REPRODUCTION CHECK FAILED: {worst:.3e} > tolerance {a.tolerance:g}")
             rc = 5
 
-    plot_layers = [parse_layer(t) for t in a.plot_layers.split(",") if t.strip()]   # in the order given
+    plot_layers = [layer_code(t) for t in a.plot_layers.split(",") if t.strip()]   # in the order given
     for layer in plot_layers:
         s = summary[summary.layer == layer]
         if len(s):

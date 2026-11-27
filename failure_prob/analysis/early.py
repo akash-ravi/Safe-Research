@@ -17,21 +17,18 @@ load_loto_oof_scores(), from W1's LOTO out-of-fold scores.
 """
 from __future__ import annotations
 
-import re
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from failure_prob.analysis.common import (check_seen_only, layer_label, layer_order, load_sweep_scores,
+from failure_prob.analysis.common import (layer_label, layer_order, load_sweep_scores,
                                           require_matplotlib, SERIES, TEXT, TEXT2, diverging_cmap)
-from failure_prob.engine.depth_sweep import load_eval_input, parse_layer
 from failure_prob.engine.episode_metrics import episode_metrics, episode_scores
 from failure_prob.engine.sweep_plugins import EvalInput
 
 FRACTIONS = (0.25, 0.5, 0.75, 1.0)
-LOTO_FILE = re.compile(r"^L(\d+|avg)_seed(\d+)(?:[^0-9].*)?\.scores\.npz$")   # L31_seed0_fold4.scores.npz
 METRICS = ("roc_auc", "roc_auc_taskmean", "pr_auc", "tpr_at_5_fpr")
 
 
@@ -66,40 +63,11 @@ def early_metrics(data: EvalInput, fraction) -> dict[str, float]:
 
 # ------------------------------------------------------------------------------------------------------ inputs
 def load_loto_oof_scores(path: Path, layers=None, seeds=None) -> dict[tuple[int, int], EvalInput]:
-    """ADAPTER for W1's LOTO out-of-fold per-step scores (scripts/loto.py; its output format is not final).
-
-    Assumed until W1's layout is fixed (edit only this function when it is):
-      * `path` is a folder; every file matching `**/L{LL|avg}_seed{S}*.scores.npz` below it holds scores in the
-        depth sweep's format (depth_sweep._save_eval_input: step_scores flat + offsets, labels, horizons =
-        min(length, task_min_step), task_ids, trajectory_ids), e.g. one file per held-out task (fold).
-      * Files of the same (layer, seed) are concatenated: each episode must appear exactly once (out-of-fold), so a
-        duplicate trajectory id is an error. Each episode's scores come from the fold model that did not train on
-        its task, so pooled metrics mix models; the per-task metric does not.
-      * Only seen tasks may appear (protocol.UNSEEN_TASKS are refused).
-    Returns {(layer, seed): EvalInput}, the same shape as load_sweep_scores().
-    """
-    groups: dict[tuple[int, int], list[Path]] = {}
-    for f in sorted(Path(path).rglob("L*_seed*.scores.npz")):
-        m = LOTO_FILE.match(f.name)
-        if not m:
-            continue
-        key = (parse_layer(m.group(1)), int(m.group(2)))
-        if (layers is not None and key[0] not in layers) or (seeds is not None and key[1] not in seeds):
-            continue
-        groups.setdefault(key, []).append(f)
-    if not groups:
-        raise FileNotFoundError(f"no L*_seed*.scores.npz below {path}")
-    out = {}
-    for key, files in sorted(groups.items()):
-        parts = [load_eval_input(f) for f in files]
-        ids = [t for p in parts for t in p.trajectory_ids]
-        if len(ids) != len(set(ids)):
-            raise ValueError(f"layer {key[0]} seed {key[1]}: an episode appears in more than one LOTO file")
-        d = EvalInput([s for p in parts for s in p.step_scores], np.concatenate([p.labels for p in parts]),
-                      np.concatenate([p.horizons for p in parts]), np.concatenate([p.task_ids for p in parts]), ids)
-        check_seen_only(d, f"LOTO scores {files[0].parent}")
-        out[key] = d
-    return out
+    """W1's LOTO out-of-fold per-step scores (<loto_out>/<detector>/rows/task{T}_seed{S}.scores.npz), concatenated
+    per (detector, seed) over the 7 folds; see failure_prob/analysis/loto_io.py. Each episode's scores come from the
+    fold model that did not train on its task, so pooled metrics mix 7 models; the per-task metric does not."""
+    from failure_prob.analysis.loto_io import load_loto_oof_scores as _load
+    return _load(path, layers, seeds)
 
 
 def load_score_sets(source: Path, kind: str = "sweep", layers=None, seeds=None) -> dict[tuple[int, int], EvalInput]:

@@ -149,26 +149,6 @@ def test_reproduction_check_flags_a_mismatch(sweep, tmp_path):
     assert e.value.code == 5
 
 
-def test_loto_adapter_concatenates_folds_and_refuses_duplicates(sweep, tmp_path):
-    d = ds.load_eval_input(sweep / "rows" / "L02_seed0.scores.npz")
-    loto = tmp_path / "loto"
-    for task in np.unique(d.task_ids):                               # one "fold" file per held-out task
-        idx = np.flatnonzero(d.task_ids == task)
-        part = EvalInput([d.step_scores[i] for i in idx], d.labels[idx], d.horizons[idx], d.task_ids[idx],
-                         [d.trajectory_ids[i] for i in idx])
-        ds._save_eval_input(loto / f"fold_task{task}" / f"L02_seed0_task{task}.scores.npz", part)
-    sets = E.load_score_sets(loto, "loto")
-    assert list(sets) == [(2, 0)]
-    got = sets[(2, 0)]
-    assert sorted(got.trajectory_ids) == sorted(d.trajectory_ids)
-    order = [got.trajectory_ids.index(t) for t in d.trajectory_ids]
-    assert E.early_metrics(EvalInput([got.step_scores[i] for i in order], got.labels[order], got.horizons[order],
-                                     got.task_ids[order], d.trajectory_ids), 0.5) == E.early_metrics(d, 0.5)
-    ds._save_eval_input(loto / "dup" / "L02_seed0_again.scores.npz", d)
-    with pytest.raises(ValueError, match="more than one"):
-        E.load_score_sets(loto, "loto")
-
-
 def test_scores_of_unseen_tasks_are_refused(tmp_path):
     d = _toy_eval()
     bad = EvalInput(d.step_scores, d.labels, d.horizons, np.full(len(d.labels), 3), d.trajectory_ids)
@@ -246,7 +226,9 @@ def test_task_diagnosis_on_seen_data(cache, sweep, tmp_path, no_unseen):
     assert set(long.layer) == {2, 3} and set(long.seed) == {0, 1} and (long.peak_step < long.horizon).all()
     summ = pd.read_csv(tmp_path / "t" / "score_summary.csv")
     per_task = pd.read_csv(sweep / "per_task.csv")                  # the sweep's own per-task ROC-AUC
-    for (layer, task), g in summ[summ.task_id != "all"].groupby(["layer", "task_id"]):
+    assert set(summ.detector) == {"B6 L2", "B6 L3"}
+    for (det, task), g in summ[summ.task_id != "all"].groupby(["detector", "task_id"]):
+        layer = int(det.removeprefix("B6 L"))
         ref = per_task[(per_task.layer == layer) & (per_task.task_id == int(task))].val_roc_auc_mean.item()
         assert g.roc_auc.iloc[0] == pytest.approx(ref, nan_ok=True)
     if _has_mpl():
@@ -360,7 +342,7 @@ def _has_mpl():
 
 
 # ------------------------------------------------------------------------------------------------- Slurm wrappers
-SLURM = {name: REPO / "scripts" / "carc" / f"analysis_{name}.slurm" for name in ("early", "task4", "cka")}
+SLURM = {name: REPO / "scripts" / "carc" / f"analysis_{name}.slurm" for name in ("early", "task4", "cka", "taskci")}
 
 
 def test_slurm_scripts_are_public_safe_and_parse():
@@ -375,18 +357,20 @@ def test_slurm_scripts_are_public_safe_and_parse():
         assert "%2" in text and "analysis_common.sh" in text
 
 
-@pytest.mark.parametrize("name", ["early", "task4", "cka"])
+@pytest.mark.parametrize("name", ["early", "task4", "cka", "taskci"])
 def test_slurm_wrappers_run_end_to_end_with_a_fake_slurm_env(name, cache, sweep, tmp_path):
     import subprocess
     import sys
     env = {**os.environ, "SLURM_JOB_ID": "1", "SLURM_SUBMIT_DIR": str(REPO), "TMPDIR": str(tmp_path),
            "ANALYSIS_PYTHON": sys.executable, "ANALYSIS_OUT_ROOT": str(tmp_path / "out"), "CACHE_DIR": str(cache),
            "ANALYSIS_SWEEP_DIR": str(sweep), "EARLY_REFERENCE": str(sweep), "TASK4_LAYERS": "2 3",
-           "CKA_N_STEPS": "100", "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+           "CKA_N_STEPS": "100", "TASK4_SAFE": "0", "TASKCI_RUNS": f"T:sweep:{sweep}", "TASKCI_N_BOOT": "50",
+           "PYTHONPATH": str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", "")}
     r = subprocess.run(["bash", str(SLURM[name])], cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "exit code 0" in r.stdout
-    produced = {"early": "reproduction_check.csv", "task4": "score_summary.csv", "cka": "cka.npz"}[name]
+    produced = {"early": "reproduction_check.csv", "task4": "score_summary.csv", "cka": "cka.npz",
+                "taskci": "task_ci_T.csv"}[name]
     assert (tmp_path / "out" / name / produced).exists()
     env.pop("ANALYSIS_PYTHON")
     r = subprocess.run(["bash", str(SLURM[name])], cwd=REPO, env=env, capture_output=True, text=True)

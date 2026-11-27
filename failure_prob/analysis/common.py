@@ -34,15 +34,32 @@ def diverging_cmap():
     return LinearSegmentedColormap.from_list("red_gray_blue", [RED, MID, BLUE])
 
 
+F3_LAYER = -3                      # W1's LOTO "F3" detector (static-weight fusion), drawn after avg
+PSEUDO = {AVG_LAYER: "avg", F3_LAYER: "F3"}
+
+
 def layer_label(layer) -> str:
-    """-1 -> 'avg', 7 -> '7'."""
-    return "avg" if int(layer) == AVG_LAYER else str(int(layer))
+    """-1 -> 'avg', -3 -> 'F3', 7 -> '7'."""
+    return PSEUDO.get(int(layer), str(int(layer)))
+
+
+def layer_code(token) -> int:
+    """7, '7', '7.0', 'L07', -1, 'avg', 'F3' -> the integer code used in every table (avg -1, F3 -3)."""
+    s = str(token).strip()
+    low = s.lower()
+    if low in ("avg", str(AVG_LAYER)):
+        return AVG_LAYER
+    if low in ("f3", str(F3_LAYER)):
+        return F3_LAYER
+    if low[:1] == "l" and low[1:].isdigit():
+        return int(low[1:])
+    return int(float(s))
 
 
 def layer_order(layers) -> list[int]:
-    """Cache layers ascending, then the avg pseudo-layer last."""
+    """Cache layers ascending, then avg, then F3."""
     layers = sorted({int(l) for l in layers})
-    return [l for l in layers if l != AVG_LAYER] + ([AVG_LAYER] if AVG_LAYER in layers else [])
+    return [l for l in layers if l >= 0] + [p for p in (AVG_LAYER, F3_LAYER) if p in layers]
 
 
 def sweep_score_files(sweep_dir: Path) -> dict[tuple[int, int], Path]:

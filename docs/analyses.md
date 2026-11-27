@@ -7,8 +7,9 @@ refuses scores or per-task rows of unseen tasks (`protocol.UNSEEN_TASKS`). The t
 synthetic cache whose `unseen_test` folders are `chmod 000`. A guard also makes any open of an `unseen_test` path
 fail.
 
-Code: `failure_prob/analysis/` (shared logic), `scripts/analyses/` (command-line scripts),
-`scripts/carc/analysis_{early,task4,cka}.slurm` (+ `analysis_common.sh`), tests in `tests/test_analyses.py`.
+Code: `failure_prob/analysis/` (shared logic; `loto_io.py` reads W1's LOTO output), `scripts/analyses/`
+(command-line scripts), `scripts/carc/analysis_{early,task4,cka,taskci}.slurm` (+ `analysis_common.sh`), tests in
+`tests/test_analyses.py` and `tests/test_analyses_ci.py`.
 
 | # | Analysis | Reads | Where it runs | Output |
 |---|---|---|---|---|
@@ -16,6 +17,7 @@ Code: `failure_prob/analysis/` (shared logic), `scripts/analyses/` (command-line
 | 2 | Per-task (task 4) diagnosis | `episodes.csv` + R1 `rows/*.scores.npz` | CARC, `analysis_task4.slurm` | `$ANALYSIS_OUT_ROOT/task4/` |
 | 3 | Early detection by layer | R1 `rows/*.scores.npz` (+ committed R1 CSVs for the check) | CARC, `analysis_early.slurm` | `$ANALYSIS_OUT_ROOT/early/` |
 | 4 | Linear CKA between layers | sampled rows of train + seen_val feature files | CARC, `analysis_cka.slurm` | `$ANALYSIS_OUT_ROOT/cka/` |
+| 5 | Per-task bootstrap CIs, CI heatmap, task pattern check (8, 9) | R1/R4 `rows/*.scores.npz`, LOTO `<det>/rows/task*_seed*.scores.npz` | CARC, `analysis_taskci.slurm` | `$ANALYSIS_OUT_ROOT/taskci/` |
 
 ## 1. Layer × task heatmap (done; committed)
 
@@ -36,16 +38,24 @@ Outputs: `heatmap_R1.{png,csv}` and `heatmap_R4.{png,csv}`. The CSV is tidy, wit
 `protocol`, `layer` (-1 = avg), `layer_label`, `layer_name`, `task_id`, `roc_auc`, `roc_auc_std` (over seeds),
 `n_episodes`, `n_failures`, `below_chance`.
 
-**What the reader expects (for the LOTO table later).** It reads columns by name, and each name can be set with a
-flag:
-- `--layer-col` (default `layer`): an int, -1, or the string `avg`.
+**What the reader expects.** It reads columns by name. `--format` picks the default names: `sweep` (the depth
+sweep's `per_task.csv`), `loto` (W1's `<loto_out>/per_task.csv`: `detector` = L07 / avg / F3, `roc_auc_mean`,
+`roc_auc_std`, `roc_auc_ci95_low/high`) or `task_ci` (section 5). Each name can also be set with a flag:
+- `--layer-col`: an int, `L07`, -1 / `avg`, or -3 / `F3`.
 - `--task-col` (default `task_id`): an int, seen tasks only.
 - `--value-col` (default `val_roc_auc_mean`).
 - `--std-col` (optional): defaults to the value column's `_std` twin if it exists.
+- `--ci-low-col` / `--ci-high-col` (optional; auto-detected as `<value stem>_ci95_low/high`). With CIs, the heatmap
+  outlines the cells whose CI excludes 0.5 and greys the text of the cells whose CI includes it.
 - `layer_name`, `n_episodes`, `n_failures` are used if present.
 
-If several rows share a (layer, task), for example one per seed or fold, they are averaged and their std is
-reported. Pass `--split loto_oof` so the outputs are labelled correctly.
+If several rows share a (layer, task), for example one per seed, they are averaged and their std is reported (CIs
+are then dropped). Pass `--split loto_oof` for LOTO so the outputs are labelled correctly:
+
+```bash
+python scripts/analyses/heatmap.py --per-task <loto_out>/per_task.csv --format loto --name LOTO --split loto_oof \
+  --out <dir>
+```
 
 **Findings (seen_val, B6 probe, B4 scorer, 3 seeds; from `heatmap_R1.csv` / `heatmap_R4.csv`):**
 - **R1 (train-normalized):** 12 of 245 cells are below 0.5.
@@ -61,21 +71,40 @@ reported. Pass `--split loto_oof` so the outputs are labelled correctly.
   - Task 4: layer 27 only (0.49).
 - **Task 4 is weak but rarely below chance.** In R1 its row is 0.50–0.65 for layers 0–28 (0.495 at L10, the only
   cell under 0.5). It then rises to 0.69 / 0.73 / 0.71 / 0.71 at L29 / L30 / L31 / L32 (0.63 at L33, 0.62 for avg).
-  The R1 heatmap does not support "below chance for many layers". If that claim came from another table (LOTO, or
-  another metric), check it against that source.
+  The R1 heatmap does not support "below chance for many layers".
+- **Where "task 4 below chance" comes from: SAFE's MLP, not the B6 probe.** The observation is from SAFE MLP's
+  (C1) per-task results at L32, `experiments/results/C1_safe_mlp_norm/b4_per_task_raw_vs_norm.csv` on fork branch
+  `akash/c1-normalized`. On seen_val, task 4 ROC-AUC for seeds 0 / 1 / 2 is 0.385 / 0.385 / 0.363 (raw) and
+  0.429 / 0.374 / 0.396 (train-normalized). B6 is different. In R1, task 4 is 0.50–0.65 at L0–L28 (only L10 = 0.495
+  is under 0.5) and 0.69–0.73 at L29–L32.
+  - `task4_diagnosis.py --safe` reproduces those SAFE values exactly from the per-episode score files
+    (`scores_seen_val_s{0,1,2}.csv`).
+  - It adds per-task bootstrap CIs (1000 resamples, stratified by outcome; seen_val, task 4 = 13 failures in 20).
+    SAFE MLP raw is 0.377 [0.124, 0.659] and SAFE MLP norm is 0.399 [0.117, 0.689]. Both CIs include 0.5.
+  - The direct B6 L32 vs SAFE MLP L32 comparison on task 4 needs the R1 score files, so it comes from the CARC task4
+    job (section 2).
 - **Task 8 runs against the depth trend.** It is best at early-to-middle layers (0.86 at L6 in R1) and falls to
   0.45–0.54 at L30–L33. The avg pseudo-layer recovers it (0.80).
 - **Task 9 also peaks early** (0.85 at L9 in R1, 0.66–0.75 at L29–L33).
 
 ## 2. Per-task diagnosis (task 4 highlighted)
 
-Reads `episodes.csv` (train + seen_val rows only) and R1's saved seen_val scores at L29, L31 and L32. It trains
-nothing and opens no feature file.
+Reads `episodes.csv` (train + seen_val rows only), R1's saved seen_val scores at L29, L31 and L32, and optionally
+SAFE MLP's (C1) seen_val episode scores. It trains nothing and opens no feature file.
 
 ```bash
+R=experiments/results/C1_safe_mlp                       # raw C1, committed on main
+N=<folder with C1_safe_mlp_norm/scores_seen_val_s{0,1,2}.csv>   # fork branch akash/c1-normalized (git show)
 python scripts/analyses/task4_diagnosis.py --cache <cache>/v1 --scores <R1 sweep folder> --out <dir> \
-  [--layers 29 31 32] [--focus-task 4]
+  [--layers 29 31 32] [--focus-task 4] [--compare-layer 32] \
+  --safe "SAFE MLP raw=$R/scores_seen_val_s0.csv,$R/scores_seen_val_s1.csv,$R/scores_seen_val_s2.csv" \
+  --safe "SAFE MLP norm=$N/scores_seen_val_s0.csv,$N/scores_seen_val_s1.csv,$N/scores_seen_val_s2.csv"
 ```
+
+`--cache` and `--scores` are optional. Without `--scores`, the SAFE detectors are compared with each other; that is
+how the SAFE numbers in section 1 were made locally. The SAFE CSV columns are `trajectory_id`, `task_id`,
+`failure`, `task_min_step`, `length`, `score_max_by_tms` (= the B4 episode score) and `score_at_tms`. The seed comes
+from the file name (`_s{S}.csv`). With `--cache`, every SAFE episode must be a seen_val episode of the cache.
 
 - `task_episodes.csv`: one row per task and split (train, seen_val, train+seen_val). It gives:
   - success and failure counts;
@@ -84,13 +113,18 @@ python scripts/analyses/task4_diagnosis.py --cache <cache>/v1 --scores <R1 sweep
   - per outcome, how many episodes are **truncated** (length > task_min_step, so only the first H steps are
     scored) or end **within the horizon** (the whole episode is scored);
   - the median number of steps scored, and the median fraction of each episode scored.
-- `episode_scores.csv`: one row per layer × seed × seen_val episode. Columns: the B4 episode score, the step of the
-  max (`peak_step`), the horizon H, and the length.
-- `score_summary.csv`: one row per layer × task (and `all`) × outcome. Columns: score mean, q10, median and q90
+- `episode_scores.csv`: one row per detector × seed × seen_val episode. Detectors are `B6 L<layer>` and each
+  `--safe` name. Columns: the B4 episode score, the step of the max (`peak_step`, B6 only), the horizon H, and the
+  length.
+- `compare_B6_L32_vs_<SAFE name>.csv`: per task and for the task mean:
+  - each detector's seed-mean ROC-AUC with a stratified bootstrap 95% CI;
+  - the paired difference B6 − SAFE, from the same resampled episodes, each detector averaged over its own seeds;
+  - the share of resamples in which the difference is ≤ 0.
+- `score_summary.csv`: one row per detector × task (and `all`) × outcome. Columns: score mean, q10, median and q90
   (per seed, then averaged); per-task ROC-AUC (mean and std over seeds; equal to `per_task.csv`, which a test
   checks); the median position of the max within H; and the share of episodes whose max is at step 0.
-- `task_scores.png`: episode scores (mean over seeds) per task, successes vs failures, one panel per layer, with
-  task 4 shaded.
+- `task_scores.png`: episode scores (mean over seeds) per task, successes vs failures, one panel per detector,
+  with task 4 shaded. Score scales differ between detectors.
 
 The script prints the train+seen_val episode table and the task-4-vs-all score summary.
 
@@ -143,12 +177,20 @@ not guaranteed bit-for-bit: CPU float results can differ between node types or t
 early-stopping epoch then moves the scores. Accept it if every layer's diff is ≤ 1e-6 and the `best_epoch` values
 in `probe_fit` agree. Otherwise report the diffs and use the regenerated folder consistently.
 
-**LOTO.** `--kind loto --split loto_oof` reads W1's out-of-fold scores through the adapter
-`failure_prob/analysis/early.py::load_loto_oof_scores`. Until W1's format is final, the adapter assumes files in the
-depth sweep's npz format named `L{LL|avg}_seed{S}*.scores.npz` (for example one per held-out task) anywhere below
-the folder. It concatenates them per (layer, seed) and refuses episodes that appear twice or belong to unseen tasks.
-If W1's format differs, edit only that function. With LOTO, pooled metrics mix fold models; the per-task metric
-does not.
+**LOTO.** `--kind loto --split loto_oof --scores <loto_out>` reads W1's out-of-fold scores
+(`failure_prob/analysis/loto_io.py`, written against `failure_prob/engine/loto.py` and `docs/loto.md` on
+`akash/loto`). The layout it reads:
+- `<loto_out>/<detector>/config.json`: the detector (L00–L33, avg, F3), seeds, and the folds with their test
+  trajectory ids.
+- `<detector>/rows/task{T}_seed{S}.json` with `"completed": true`, next to its `task{T}_seed{S}.scores.npz`.
+
+For each seed, the 7 folds are concatenated in config order, as `loto.load_oof` does. A seed is used only if every
+fold is complete. Each episode must appear exactly once, and unseen tasks are refused. In the tables, F3 is layer
+code -3.
+
+`tests/test_analyses_ci.py` runs W1's own code, loaded by file path from the `loto` worktree, on a synthetic cache.
+It checks that our per-task ROC-AUCs equal W1's `per_task.csv` and that our 100% pooled and task-mean ROC-AUCs per
+seed equal W1's `summary.csv`. With LOTO, pooled metrics mix 7 fold models; the per-task metric does not.
 
 ## 4. Linear CKA between layers
 
@@ -191,11 +233,59 @@ Outputs:
 - `cka_late27-33.png` (annotated 2 × 2).
 - `cka_config.json` (all settings plus the cache identity; no paths).
 
+## 5. Per-task bootstrap CIs, CI heatmap, task pattern check
+
+**Inputs.** Episode scores from R1/R4 (`rows/L{LL|avg}_seed{S}.scores.npz`) or LOTO
+(`<loto_out>/<detector>/rows/task{T}_seed{S}.scores.npz`).
+
+**Method** (`failure_prob/analysis/task_ci.py`):
+- **Point estimate:** the seed-mean of the task's ROC-AUC (B4 episode score). It equals `per_task.csv`, and the
+  script checks this with `--reference` (exit 5 above 1e-9).
+- **CI:** 1000 bootstrap resamples of that task's episodes, stratified by outcome (failures and successes resampled
+  separately, so both counts are kept). In each resample, every seed's ROC-AUC is computed on the same episodes and
+  the seeds are averaged. The 95% CI is the percentile interval.
+- **Pairing:** a task's resample indices depend only on (bootstrap seed, task) and point into the task's episodes
+  sorted by trajectory id. Every detector therefore sees the same resamples, so differences between layers on one
+  task get paired CIs.
+- **Task-mean row:** the mean over tasks, as a point and per resample.
+
+```bash
+python scripts/analyses/task_ci.py --scores <R1 sweep folder> --kind sweep --name R1 --out <dir> \
+  --reference experiments/results/depth_sweep/mean-trainnorm-train_full-framework_mlp_b6-b4/per_task.csv
+python scripts/analyses/task_ci.py --scores <loto_out> --kind loto --name LOTO --split loto_oof --out <dir> \
+  --reference <loto_out>/per_task.csv
+python scripts/analyses/task_pattern_check.py --ci-dir <dir> --name R1 [--tasks 8 9] [--early 1-20] \
+  [--late 27-33] [--ref 32]
+```
+
+**Outputs:**
+- `task_ci_<name>.csv`: layer, task (and `mean`), `roc_auc`, `roc_auc_std`, `ci_low`, `ci_high`, `n_episodes`,
+  `n_failures`, `n_seeds`, `n_boot`, `below_chance`, `ci_excludes_chance`, source, split.
+- `task_ci_<name>_boot.npz`: the bootstrap draws, used for paired comparisons.
+- `heatmap_ci_<name>.png`: the axis labels give failures / episodes per task. Outlined bold cells have a 95% CI that
+  excludes 0.5; grey text means the CI includes 0.5.
+- `pattern_check_<name>.csv`: for tasks 8 and 9, the best early-middle layer (1–20), the best late layer (27–33)
+  and L32 with their ROC-AUCs, plus paired 95% CIs of early-middle − L32, early-middle − best late and
+  best late − L32.
+
+**Selection caveat.** "Best" is the argmax on the same episodes the CIs use. The best layer's advantage over L32 is
+therefore optimistic (winner's curse): a CI that excludes 0 is suggestive only.
+
+**Counts for reference:**
+
+| Split | Episodes per task | t1 | t2 | t4 | t6 | t7 | t8 | t9 |
+|---|---|---|---|---|---|---|---|---|
+| seen_val failures | 20 | 5 | 10 | 13 | 11 | 6 | 16 | 10 |
+| LOTO failures | 50 | 13 | 25 | 33 | 28 | 16 | 40 | 24 |
+
+Task 8 has only 4 successes in seen_val (10 in LOTO), so its per-task AUC moves in steps of 1/64 and its CI is
+wide. The script prints a warning when a task has fewer than 5 successes.
+
 ## Running on CARC
 
-All three Slurm scripts:
+All the Slurm scripts:
 - are CPU only;
-- are single-task arrays with `%2`;
+- are arrays with `%2` (single task, except `analysis_taskci.slurm`: one task per run, `--array=0-2%2`);
 - set `PYTHONDONTWRITEBYTECODE=1`;
 - log to node-local disk and copy the log into `logs/analysis_<name>-<job>_<task>.out` at exit, also on cancel or
   timeout;
@@ -209,7 +299,19 @@ export ANALYSIS_PYTHON=<env>/bin/python ANALYSIS_OUT_ROOT=<output folder> CACHE_
 sbatch --account=<account> --export=ALL scripts/carc/analysis_early.slurm   # 2 CPU, 4G, 20 min; expect < 1 min
 sbatch --account=<account> --export=ALL scripts/carc/analysis_task4.slurm   # 2 CPU, 4G, 20 min; expect < 1 min
 sbatch --account=<account> --export=ALL scripts/carc/analysis_cka.slurm     # 4 CPU, 16G, 60 min; expect 10-25 min
+export TASKCI_RUNS="R1:sweep:<depth-sweep root>/mean-trainnorm-train_full-framework_mlp_b6-b4 \
+  R4:sweep:<depth-sweep root>/mean-raw-train_full-framework_mlp_b6-b4 LOTO:loto:<loto_out>"
+sbatch --account=<account> --export=ALL --array=0-2%2 scripts/carc/analysis_taskci.slurm  # 2 CPU, 4G, 30 min each
 ```
+
+The task4 job also compares B6 L32 with SAFE MLP L32:
+- **Raw C1:** read from the committed `experiments/results/C1_safe_mlp/scores_seen_val_s*.csv`.
+- **Normalized C1:** read with `git show origin/akash/c1-normalized:...`, so run `git fetch origin` in the CARC
+  clone first. If that ref is missing, it is skipped with a warning.
+- **Turning it off:** `TASK4_SAFE=0`.
+
+The taskci job checks R1/R4 against the committed `per_task.csv` of the folder with the same name, and LOTO against
+`<loto_out>/per_task.csv`.
 
 The scripts need these variables:
 - `ANALYSIS_PYTHON`: an env with numpy, pandas, scikit-learn and torch (the cache loader imports it), plus
@@ -220,7 +322,8 @@ The scripts need these variables:
 
 Optional variables:
 - `EARLY_REFERENCE`, `EARLY_KIND`, `EARLY_SPLIT`, `EARLY_LAYERS`;
-- `TASK4_LAYERS`, `TASK4_FOCUS`;
+- `TASK4_LAYERS`, `TASK4_FOCUS`, `TASK4_SAFE`, `TASK4_SAFE_NORM_REF`;
+- `TASKCI_RUNS` (required by taskci), `TASKCI_N_BOOT`;
 - `CKA_N_STEPS`, `CKA_SEED`, `CKA_POOL`, `CKA_READ`.
 
 ## Caveats
